@@ -190,16 +190,40 @@ export type SettledResults<Q extends ReadonlyArray<unknown>> = {
 	-readonly [K in keyof Q]: Result.Result<ItemResult<Q[K]>, SqlError>;
 };
 
-// The span of a call, made as Effect's sql statements make theirs: named by the SpanNameGenerator, or, for several
-// statements, `BATCH <target>` as SqlClient's `batch` names its span; with the client's span attributes and
-// `effect.sql.method`, and for several statements `db.operation.name` BATCH and `db.operation.batch.size`. With
-// SpanPropagationEnabled, it is the parent span of what runs in it.
+// Only recognize simple projections and table identifiers. Never search arbitrary SQL for FROM: it could
+// occur inside a string, a comment or a subquery. Keep values and predicate text out of span names.
+const identifier = String.raw`(?:[a-z_][a-z_0-9]{0,62}|"[a-z_][a-z_0-9]{0,62}")`;
+const column = String.raw`(?:${identifier}\.)?(?:\*|${identifier})`;
+const selectTable = new RegExp(
+	String.raw`^\s*select\s+${column}(?:\s*,\s*${column})*\s+from\s+(?:${identifier}\.)?(${identifier})(?=\s|;|$)`,
+	'i',
+);
+const insertTable = new RegExp(String.raw`^\s*insert\s+into\s+(?:${identifier}\.)?(${identifier})(?=\s|\(|;|$)`, 'i');
+
+const querySummary = (sql: string) => {
+	if (/^\s*select\s+1\s*;?\s*$/i.test(sql)) return 'SELECT 1';
+	const select = selectTable.exec(sql);
+	const table = (select ?? insertTable.exec(sql))?.[1];
+	if (table === undefined) return undefined;
+	return `${select ? 'SELECT' : 'INSERT'} ${table.startsWith('"') ? table.slice(1, -1) : table.toLowerCase()}`;
+};
+
 const sqlSpanName = (
 	fiber: Fiber.Fiber<unknown, unknown>,
 	spanAttributes: ReadonlyArray<readonly [string, unknown]>,
 	statements: number,
+	getQueryText: () => string,
 ) => {
-	if (statements <= 1) return fiber.getRef(Statement.SpanNameGenerator)(spanAttributes);
+	if (statements <= 1) {
+		// Effect 4.2 accepts just the attributes. Newer generators also receive the untransformed SQL on demand.
+		const override = Context.getOrUndefined(fiber.context, Statement.SpanNameGenerator);
+		if (override !== undefined) {
+			const generate: (attributes: typeof spanAttributes, options: { readonly getQueryText: () => string }) => string =
+				override;
+			return generate(spanAttributes, { getQueryText });
+		}
+		return (statements === 1 ? querySummary(getQueryText()) : undefined) ?? Statement.spanName(spanAttributes);
+	}
 	const target = Statement.spanTarget(spanAttributes);
 	return target === undefined ? 'BATCH' : `BATCH ${target}`;
 };
@@ -222,10 +246,11 @@ export const withSqlSpan = <A, E, R>(
 	spanAttributes: ReadonlyArray<readonly [string, unknown]>,
 	method: string,
 	statements: number,
+	getQueryText: () => string,
 	f: (span: Tracer.Span) => Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> =>
 	Effect.withFiber((fiber) =>
-		Effect.useSpan(sqlSpanName(fiber, spanAttributes, statements), { kind: 'client' }, (span) => {
+		Effect.useSpan(sqlSpanName(fiber, spanAttributes, statements, getQueryText), { kind: 'client' }, (span) => {
 			annotateSqlSpan(span, spanAttributes, method, statements);
 			const effect = f(span);
 			return fiber.cache.tracerEnabled && fiber.getRef(Statement.SpanPropagationEnabled)
@@ -243,13 +268,16 @@ export const streamSqlSpan = <A, E, R>(
 ): Stream.Stream<A, E, R> =>
 	Stream.unwrap(
 		Effect.withFiber((fiber) =>
-			Effect.map(Effect.makeSpanScoped(sqlSpanName(fiber, spanAttributes, 1), { kind: 'client' }), (span) => {
-				annotateSqlSpan(span, spanAttributes, method, 1);
-				span.attribute('db.query.text', text);
-				return fiber.cache.tracerEnabled && fiber.getRef(Statement.SpanPropagationEnabled)
-					? Stream.provideService(stream, Tracer.ParentSpan, span)
-					: stream;
-			})
+			Effect.map(
+				Effect.makeSpanScoped(sqlSpanName(fiber, spanAttributes, 1, () => text), { kind: 'client' }),
+				(span) => {
+					annotateSqlSpan(span, spanAttributes, method, 1);
+					span.attribute('db.query.text', text);
+					return fiber.cache.tracerEnabled && fiber.getRef(Statement.SpanPropagationEnabled)
+						? Stream.provideService(stream, Tracer.ParentSpan, span)
+						: stream;
+				},
+			)
 		),
 	);
 
@@ -429,6 +457,15 @@ export const onItems = <S extends { readonly sql: string }, A>(
 		spanAttributes,
 		method,
 		items.length,
+		() => {
+			const item = items[0] as object;
+			if (item == null) return '';
+			const registered = of.registered(item, 0);
+			if (registered instanceof SqlError) return '';
+			if (registered !== undefined) return registered.sql;
+			if (isStatement(item)) return item.compile()[0];
+			return Effect.isEffect(item) ? '' : of.object(item).sql;
+		},
 		(span) =>
 			Effect.withFiber<A, SqlError>((fiber) =>
 				Effect.flatMap(resolveItems(operation, items, of, fiber, span), (resolved) => {

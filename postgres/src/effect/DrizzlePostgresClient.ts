@@ -399,7 +399,7 @@ export const fromPool = Effect.fnUntraced(
 		// A call of one statement, `text`, in its span, made as Effect makes a statement's: `method` is its
 		// `effect.sql.method`
 		const traced = <A, E, R>(method: string, text: string, effect: Effect.Effect<A, E, R>) =>
-			withSqlSpan(spanAttributes, method, 1, (span) => {
+			withSqlSpan(spanAttributes, method, 1, () => text, (span) => {
 				span.attribute('db.query.text', text);
 				return effect;
 			});

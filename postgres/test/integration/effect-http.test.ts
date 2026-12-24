@@ -269,7 +269,7 @@ describe.each(backends)('HTTP service over %s', (_name, { run, gateway }) => {
 		expect([address, port]).toEqual([expect.any(String), expect.any(Number)]);
 		const target = `${address}:${port}`;
 		expect([query!.name, query!.kind, query!.attributes.get('effect.sql.method')]).toEqual([
-			target,
+			'SELECT 1',
 			'client',
 			'execute',
 		]);

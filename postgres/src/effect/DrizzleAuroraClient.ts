@@ -301,7 +301,7 @@ export const fromClient = Effect.fnUntraced(
 			text: string,
 			f: (client: AuroraClient, signal: AbortSignal) => Promise<A>,
 		) =>
-			withSqlSpan(spanAttributes, method, 1, (span) => {
+			withSqlSpan(spanAttributes, method, 1, () => text, (span) => {
 				span.attribute('db.query.text', text);
 				return request(operation, f);
 			});
@@ -324,7 +324,7 @@ export const fromClient = Effect.fnUntraced(
 		// A Statement of any client, compiled and sent by this one, its `$n` placeholders as `:pN`, in the span Effect gives
 		// a statement: its rows
 		const statementEffect = (statement: Statement.Statement<unknown>) =>
-			withSqlSpan(spanAttributes, 'execute', 1, (span) =>
+			withSqlSpan(spanAttributes, 'execute', 1, () => statement.compile()[0], (span) =>
 				Effect.withFiber((fiber) => {
 					const send = ({ sql, params, value }: CompiledStatement) => {
 						span.attribute('db.query.text', sql);

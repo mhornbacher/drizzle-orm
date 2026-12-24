@@ -148,7 +148,7 @@ export const makeService = Effect.fnUntraced(function*(
 
 	const query = (sql: string, paramsOrOptions?: readonly unknown[] | object, options?: object) => {
 		const [params, opts] = splitArgs(paramsOrOptions, options) as [readonly unknown[], object];
-		const effect = withSqlSpan(spanAttributes, 'execute', 1, (span) => {
+		const effect = withSqlSpan(spanAttributes, 'execute', 1, () => sql, (span) => {
 			span.attribute('db.query.text', sql);
 			return request('query', (signal) => c.execute(sql, params, { ...opts, signal }));
 		});

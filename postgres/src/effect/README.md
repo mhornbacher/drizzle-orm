@@ -573,7 +573,11 @@ no timings. With the option off, the driver collects no timings.
 
 The spans of `query`, `batch`, `pipeline`, `parallel` and the other calls are made as Effect makes the spans of
 `sql` statements: named by `Statement.SpanNameGenerator`, with `effect.sql.method` (`execute`, `executeBatch`,
-`executePipeline`, `executeParallel`, …) and `db.query.text`. A call of several statements is named
+`executePipeline`, `executeParallel`, …) and `db.query.text`. For a single statement, the driver uses a short summary for
+`SELECT 1`, simple selects from a table and inserts (for example, `SELECT users` or `INSERT pets`). Otherwise it
+uses Effect's default target name. A custom generator takes precedence and can call `getQueryText()` on its second
+argument to read the SQL before statement transformations. Avoid including raw SQL in span names.
+A call of several statements is named
 `BATCH <target>`, with `db.operation.name: "BATCH"` and `db.operation.batch.size`, as `SqlClient.batch` names its
 span. `withTransaction` has `sql.transaction`, the parent of the spans in it, with a span per control statement:
 `BEGIN`, `SAVEPOINT`, `COMMIT`, `ROLLBACK`. With `Statement.SpanPropagationEnabled`, a call's span is the parent of

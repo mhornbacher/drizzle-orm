@@ -1853,6 +1853,31 @@ function tests(suite: EffectSuite): void {
 				}
 			});
 
+			test('custom generators can read single statements before execution and leave batches alone', async () => {
+				const { spans, tracer } = recordingTracer();
+				const texts: string[] = [];
+				await runTest(
+					Effect.gen(function*() {
+						const client = yield* DrizzlePostgresClient.DrizzlePostgresClient;
+						yield* client.query('select $1::int', [42]);
+						yield* Stream.runDrain(client.stream('select 1'));
+						yield* client.batch([client`select 2`]);
+						yield* client.batch([client.query('select 3')]);
+						yield* client.batch([{ sql: 'select 4' }]);
+						yield* client.batch([client`select 5`, client`select 6`]);
+					}).pipe(
+						Effect.provideService(Statement.SpanNameGenerator, (_, options?: { getQueryText: () => string }) => {
+							texts.push(options!.getQueryText());
+							return 'custom';
+						}),
+						Effect.withTracer(tracer),
+					),
+				);
+				expect(texts).toEqual(['select $1::int', 'select 1', 'select 2', 'select 3', 'select 4']);
+				expect(spans.filter((s) => s.name === 'custom')).toHaveLength(5);
+				expect(spans.some((s) => s.name === `BATCH ${s.attributes.get('db.namespace')}`)).toBe(true);
+			});
+
 			test('with a tracer installed, client.query still gets its span and attributes', async () => {
 				const { spans, tracer } = recordingTracer();
 				await runTest(
